@@ -1109,8 +1109,8 @@ Window {
                             color: win.ink
                             elide: Text.ElideRight
                             width: Math.min(implicitWidth,
-                                (backend.paged ? Math.min(parent.width - 116, parent.width / 2 - 36)
-                                               : parent.width - 116)
+                                (backend.paged ? Math.min(parent.width - 196, parent.width / 2 - 36)
+                                               : parent.width - 196)
                                 - (backend.currentEn.length ? detailEn.implicitWidth + 8 : 0))
                         }
                         Text {
@@ -1142,6 +1142,12 @@ Window {
                                 glyph: "⧉"
                                 enabledBtn: backend.hasCurrent
                                 onClicked: backend.copyCurrentText()
+                            }
+                            SaButton {
+                                text: "通讯录"
+                                height: 30
+                                enabledBtn: backend.hasCurrent
+                                onClicked: vcfOverlay.open()
                             }
                             IconBtn {
                                 glyph: "⛶"
@@ -2155,6 +2161,90 @@ Window {
         }
     }
 
+    // ---------- 通讯录（与手机版一致：名字 = 文案+标签） ----------
+    Item {
+        id: vcfOverlay
+        objectName: "vcfOverlay"
+        anchors.fill: parent
+        visible: false
+        opacity: 0
+        z: 90
+        function open() { visible = true; vcfIn.restart() }
+        function close() { vcfOut.restart() }
+        NumberAnimation { id: vcfIn; target: vcfOverlay; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
+        SequentialAnimation {
+            id: vcfOut
+            NumberAnimation { target: vcfOverlay; property: "opacity"; to: 0; duration: 130; easing.type: Easing.OutCubic }
+            ScriptAction { script: vcfOverlay.visible = false }
+        }
+        Rectangle { anchors.fill: parent; color: "#000000"; opacity: 0.32 }
+        MouseArea { anchors.fill: parent; onClicked: vcfOverlay.close() }
+        Rectangle {
+            width: 380
+            height: vcfCol.implicitHeight + 44
+            anchors.centerIn: parent
+            radius: 16
+            color: "#FFFFFF"
+            border.color: win.border
+            border.width: 1
+            MouseArea { anchors.fill: parent }
+            Column {
+                id: vcfCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 22
+                spacing: 12
+                Text {
+                    text: "存通讯录"
+                    font.pixelSize: 16
+                    font.bold: true
+                    color: win.ink
+                }
+                Text {
+                    width: parent.width
+                    text: "手机扫码直接存通讯录，名字就是文案+标签，以后不用复制。也可以保存联系人文件，隔空投送给对方存。"
+                    font.pixelSize: 13
+                    color: win.sub
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.35
+                }
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 220
+                    height: 220
+                    source: backend.vcfQrSource
+                    fillMode: Image.PreserveAspectFit
+                    smooth: false
+                    cache: false
+                    visible: backend.vcfQrError.length === 0
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: backend.vcfQrError
+                    font.pixelSize: 12
+                    color: win.faint
+                    wrapMode: Text.Wrap
+                    visible: backend.vcfQrError.length > 0
+                }
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+                    SaButton {
+                        text: "保存联系人文件"
+                        onClicked: vcfDialog.open()
+                    }
+                    SaButton {
+                        text: "知道了"
+                        primary: true
+                        onClicked: vcfOverlay.close()
+                    }
+                }
+            }
+        }
+    }
+
     // ---------- dialogs ----------
     OverlayBox {
         id: discardBox
@@ -2280,6 +2370,24 @@ Window {
                 infoBox.heading = "#FYP"
                 infoBox.message = err
                 infoBox.open()
+            }
+        }
+    }
+
+    FileDialog {
+        id: vcfDialog
+        title: "保存联系人文件"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["联系人 (*.vcf)"]
+        currentFile: backend.vcfUrl
+        onAccepted: {
+            var err = backend.saveVcf(win.urlToPath(selectedFile))
+            if (err) {
+                infoBox.heading = "#FYP"
+                infoBox.message = err
+                infoBox.open()
+            } else {
+                vcfOverlay.close()
             }
         }
     }

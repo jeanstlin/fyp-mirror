@@ -75,7 +75,7 @@ SPACE_REPO_ID = "Ryoki824/fyp-view"
 # app/qml/ 下的两个文本文件——FYPQml 启动时优先加载那里的
 # 外置副本（且只加载不比内嵌旧的），本文件与 Main.qml 经此
 # 通道更新。APP_BUILD 每轮递增，仓库 app/app_version.txt 同步。
-APP_BUILD = "r24"
+APP_BUILD = "r25"
 APP_REPO_ID = "Ryoki824/fyp"
 APP_BASES = (
     "https://cdn.jsdelivr.net/gh/%s@main/app" % GH_MIRROR,
@@ -358,6 +358,39 @@ def disp_of(s):
     return "%s（%s）" % (s["title"], en) if en else s["title"]
 
 
+# ------------------------------------------------ 通讯录 vCard
+# 与手机版一致（Janes 2026-12-12）：名字 = 文案+标签，不带剧名；
+# 电脑版出 vCard 二维码（手机扫码存通讯录）+ 保存 .vcf 文件投送。
+def _vcf_escape(text):
+    return (text.replace("\\", "\\\\").replace("\r\n", "\\n")
+            .replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;"))
+
+
+def _vcf_fold(line):
+    out, cur = "", ""
+    for ch in line:
+        if len((cur + ch).encode("utf-8")) > 73:
+            out += cur + "\r\n "
+            cur = ch
+        else:
+            cur += ch
+    return out + cur
+
+
+def make_vcf(s):
+    name = (s.get("text") or "").strip() or s.get("title", "")
+    return "\r\n".join([
+        "BEGIN:VCARD", "VERSION:3.0",
+        _vcf_fold("FN:" + _vcf_escape(name)),
+        _vcf_fold("N:" + _vcf_escape(name) + ";;;;"),
+        "END:VCARD"]) + "\r\n"
+
+
+def vcf_filename(s):
+    safe = re.sub(r'[\\/:*?"<>|]', "_", s.get("title", "") or "文案")
+    return "#FYP_%s.vcf" % safe
+
+
 # ------------------------------------------------ network
 class NetWorker(QThread):
     done = Signal(bytes)
@@ -519,6 +552,8 @@ class QrImageProvider(QQuickImageProvider):
         img = QImage()
         if pid.startswith("install"):
             data = self._bk.install_qr_png()
+        elif pid.startswith("vcf"):
+            data = self._bk.vcf_qr_png()
         elif pid.startswith("cell/"):
             data = self._bk.cell_qr_png(pid.split("/")[1])
         else:
@@ -966,6 +1001,22 @@ class Backend(QObject):
     pwaUrl = Property(str, lambda self: PWA_URL, constant=True)
     installQrSource = Property(str, lambda self: "image://qr/install",
                                constant=True)
+
+    def _get_vcf_qr_source(self):
+        return "image://qr/vcf%d" % self._qr_version
+
+    vcfQrSource = Property(str, _get_vcf_qr_source, notify=qrChanged)
+    vcfQrError = Property(str, lambda self: self._vcf_qr_error(),
+                          notify=qrChanged)
+
+    def _get_vcf_url(self):
+        from PySide6.QtCore import QUrl
+        s = self._cur()
+        name = vcf_filename(s) if s else "#FYP.vcf"
+        return QUrl.fromLocalFile(
+            os.path.join(os.path.expanduser("~"), name)).toString()
+
+    vcfUrl = Property(str, _get_vcf_url, notify=currentChanged)
     qrError = Property(str, lambda self: self._qr_error, notify=qrChanged)
     qrMeta = Property(str, lambda self: self._qr_meta, notify=qrChanged)
     navDir = Property(int, lambda self: self._nav_dir,
@@ -1385,6 +1436,40 @@ class Backend(QObject):
     def copyPwaUrl(self):
         QGuiApplication.clipboard().setText(PWA_URL)
         self._set_status("手机版链接已复制")
+
+    # ---------- 通讯录（与手机版一致：名字 = 文案+标签） ----------
+    def vcf_qr_png(self):
+        """当前剧 vCard 二维码：手机扫码直接存通讯录。超容量返回空。"""
+        s = self._cur()
+        if s is None:
+            return b""
+        key = (s["id"], s.get("text", ""))
+        if getattr(self, "_vcf_qr_key", None) != key:
+            try:
+                self._vcf_qr = make_qr_png(make_vcf(s), scale=11)
+            except Exception:
+                self._vcf_qr = b""
+            self._vcf_qr_key = key
+        return self._vcf_qr
+
+    def _vcf_qr_error(self):
+        s = self._cur()
+        if s is None:
+            return "先选一部剧"
+        return "" if self.vcf_qr_png() else "文案太长，二维码装不下，保存文件投送吧"
+
+    @Slot(str, result=str)
+    def saveVcf(self, path):
+        s = self._cur()
+        if s is None:
+            return "先选一部剧。"
+        try:
+            with open(path, "wb") as f:
+                f.write(make_vcf(s).encode("utf-8"))
+        except OSError:
+            return "保存失败：写不进那个位置。"
+        self._set_status("联系人文件已保存：%s" % path)
+        return ""
 
     @Slot()
     def copyCurrentText(self):
