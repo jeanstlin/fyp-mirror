@@ -553,6 +553,10 @@ Window {
                         onClicked: backend.applyAppUpdate()
                     }
                     SaButton {
+                        text: "手机版"
+                        onClicked: installOverlay.open()
+                    }
+                    SaButton {
                         text: "刷新"
                         glyph: "⟳"
                         onClicked: backend.refreshLibrary()
@@ -2058,6 +2062,97 @@ Window {
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
         height: 5; cursorShape: Qt.SizeVerCursor
         onPressed: win.startSystemResize(Qt.BottomEdge)
+    }
+
+    // ---------- 手机版安装入口（伪装 App，与扫码通道并存） ----------
+    Item {
+        id: installOverlay
+        objectName: "installOverlay"
+        anchors.fill: parent
+        visible: false
+        opacity: 0
+        z: 90
+        function open() { visible = true; instIn.restart() }
+        function close() { instOut.restart() }
+        NumberAnimation { id: instIn; target: installOverlay; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
+        SequentialAnimation {
+            id: instOut
+            NumberAnimation { target: installOverlay; property: "opacity"; to: 0; duration: 130; easing.type: Easing.OutCubic }
+            ScriptAction { script: installOverlay.visible = false }
+        }
+        Rectangle { anchors.fill: parent; color: "#000000"; opacity: 0.32 }
+        MouseArea { anchors.fill: parent; onClicked: installOverlay.close() }
+        Rectangle {
+            width: 380
+            height: instCol.implicitHeight + 44
+            anchors.centerIn: parent
+            radius: 16
+            color: "#FFFFFF"
+            border.color: win.border
+            border.width: 1
+            MouseArea { anchors.fill: parent }
+            Column {
+                id: instCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 22
+                spacing: 12
+                Text {
+                    text: "手机版 #FYP"
+                    font.pixelSize: 16
+                    font.bold: true
+                    color: win.ink
+                }
+                Text {
+                    width: parent.width
+                    text: "手机扫一次码存到主屏幕，之后自己选剧、复制、隔空投送，文案自动更新。不用装 App，与扫码拿文案并存，按习惯用。"
+                    font.pixelSize: 13
+                    color: win.sub
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.35
+                }
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 220
+                    height: 220
+                    source: backend.installQrSource
+                    fillMode: Image.PreserveAspectFit
+                    smooth: false
+                    cache: false
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "iPhone：Safari 扫码 → 分享 → 添加到主屏幕\n安卓：浏览器菜单 → 添加到主屏幕"
+                    font.pixelSize: 12
+                    color: win.faint
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.4
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: backend.pwaUrl
+                    font.pixelSize: 11
+                    color: win.brand
+                    elide: Text.ElideMiddle
+                }
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+                    SaButton {
+                        text: "复制链接"
+                        onClicked: backend.copyPwaUrl()
+                    }
+                    SaButton {
+                        text: "知道了"
+                        primary: true
+                        onClicked: installOverlay.close()
+                    }
+                }
+            }
+        }
     }
 
     // ---------- dialogs ----------

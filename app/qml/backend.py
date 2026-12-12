@@ -46,6 +46,10 @@ from PySide6.QtQuick import QQuickImageProvider
 BRAND = "#0F4889"
 CATS = ("美剧", "综艺", "动漫")
 VIEWER_URL = "https://ryoki824-fyp-view.static.hf.space/index.html"
+# 手机版（伪装 App / PWA，Janes 2026-12-12 定）：扫一次码存主屏幕，
+# 手机自己选剧/复制/隔空投送/存通讯录，云端自动更新；与原扫码
+# 通道并存、按习惯选。电脑版只提供安装入口（二维码+链接）。
+PWA_URL = "https://ryoki824-fyp-view.static.hf.space/app.html"
 LIB_NAME = "文案库.json"
 SET_NAME = "设置.json"
 REPO_ID = "Ryoki824/fyp-library"
@@ -71,7 +75,7 @@ SPACE_REPO_ID = "Ryoki824/fyp-view"
 # app/qml/ 下的两个文本文件——FYPQml 启动时优先加载那里的
 # 外置副本（且只加载不比内嵌旧的），本文件与 Main.qml 经此
 # 通道更新。APP_BUILD 每轮递增，仓库 app/app_version.txt 同步。
-APP_BUILD = "r23"
+APP_BUILD = "r24"
 APP_REPO_ID = "Ryoki824/fyp"
 APP_BASES = (
     "https://cdn.jsdelivr.net/gh/%s@main/app" % GH_MIRROR,
@@ -513,7 +517,9 @@ class QrImageProvider(QQuickImageProvider):
 
     def requestImage(self, pid, size, requestedSize):
         img = QImage()
-        if pid.startswith("cell/"):
+        if pid.startswith("install"):
+            data = self._bk.install_qr_png()
+        elif pid.startswith("cell/"):
             data = self._bk.cell_qr_png(pid.split("/")[1])
         else:
             data = self._bk.qr_png(full=pid.startswith("full"))
@@ -957,6 +963,9 @@ class Backend(QObject):
 
     qrFullSource = Property(str, _get_qr_full_source, notify=qrChanged)
 
+    pwaUrl = Property(str, lambda self: PWA_URL, constant=True)
+    installQrSource = Property(str, lambda self: "image://qr/install",
+                               constant=True)
     qrError = Property(str, lambda self: self._qr_error, notify=qrChanged)
     qrMeta = Property(str, lambda self: self._qr_meta, notify=qrChanged)
     navDir = Property(int, lambda self: self._nav_dir,
@@ -1362,6 +1371,20 @@ class Backend(QObject):
                 and s.get("cat", "美剧") != self.category:
             self.setCategory("全部")
         self.selectShow(sid)
+
+    def install_qr_png(self):
+        """手机版安装二维码（PWA_URL，内容固定，缓存一份）。"""
+        if getattr(self, "_install_qr", None) is None:
+            try:
+                self._install_qr = make_qr_png(PWA_URL, scale=11)
+            except Exception:
+                self._install_qr = b""
+        return self._install_qr
+
+    @Slot()
+    def copyPwaUrl(self):
+        QGuiApplication.clipboard().setText(PWA_URL)
+        self._set_status("手机版链接已复制")
 
     @Slot()
     def copyCurrentText(self):
