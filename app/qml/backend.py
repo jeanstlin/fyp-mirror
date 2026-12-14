@@ -75,7 +75,7 @@ SPACE_REPO_ID = "Ryoki824/fyp-view"
 # app/qml/ 下的两个文本文件——FYPQml 启动时优先加载那里的
 # 外置副本（且只加载不比内嵌旧的），本文件与 Main.qml 经此
 # 通道更新。APP_BUILD 每轮递增，仓库 app/app_version.txt 同步。
-APP_BUILD = "r25"
+APP_BUILD = "r26"
 APP_REPO_ID = "Ryoki824/fyp"
 APP_BASES = (
     "https://cdn.jsdelivr.net/gh/%s@main/app" % GH_MIRROR,
@@ -324,6 +324,18 @@ def make_payload(title, text, web_mode=True):
 def load_settings(path):
     s = {"pull_url": PULL_URL_DEFAULT, "token": "", "auto_pull": True,
          "web_mode": True, "favs": [],
+         # 公共盘监视（Janes 2026-12-14）：局域网共享文件夹一级子
+         # 文件夹=剧名，新剧进待搜清单推云端 pending.json。
+         "watch_dir": "", "watch_items": [], "watch_ignored": [],
+         # Janes 2026-12-14 给定三类公共盘路径，预置可改可增删
+         "watch_dirs": [
+             {"path": r"\\192.168.1.106\团队文件-公共硬盘\美剧",
+              "cat": "美剧"},
+             {"path": r"\\192.168.1.106\团队文件-公共硬盘\动漫",
+              "cat": "动漫"},
+             {"path": r"\\192.168.1.106\团队文件-公共硬盘\综艺",
+              "cat": "综艺"},
+         ],
          "common_tags": ["#fyp", "#foryou", "#foryoupage", "#tiktok",
                          "#viral", "#tvclips", "#mustwatch", "#clips"]}
     try:
@@ -389,6 +401,174 @@ def make_vcf(s):
 def vcf_filename(s):
     safe = re.sub(r'[\\/:*?"<>|]', "_", s.get("title", "") or "文案")
     return "#FYP_%s.vcf" % safe
+
+
+# ------------------------------------------------ 公共盘监视
+# Janes 2026-12-14：公共盘（局域网共享）有新剧文件夹时自动发现，
+# 与文案库比对去重，新剧进待搜清单推云端 pending.json，Ye 后台
+# 搜文案入库，手机自动拉新。提取不准的进待确认、不自动推。
+_WATCH_SKIP = {"$recycle.bin", "system volume information",
+               "found.000", ".trashes", "@eadir"}
+_WATCH_STRIP_RE = [
+    re.compile(r"[\[\(（【][^\]\)）】]*[\]\)）】]"),          # 括号注释
+    re.compile(r"(?i)\b(19|20)\d{2}\b"),                    # 年份
+    re.compile(r"(?i)\bS\d{1,2}(E\d{1,3})?\b"),            # S03 / S03E16
+    re.compile(r"(?i)\bSeason\s*\d{1,2}\b"),
+    re.compile(r"第[一二三四五六七八九十\d]+季"),
+    re.compile(r"(?i)\b(2160p|1080p|720p|480p|4k|8k|hdr10?|dv)\b"),
+    re.compile(r"(?i)\b(web[- ]?dl|webrip|bluray|bdrip|hdtv|dvdrip|"
+               r"x26[45]|h\.?26[45]|hevc|avc|aac|ddp?\d?\.?\d?|"
+               r"atmos|remux|proper|repack|internal|limited)\b"),
+    re.compile(r"(中英字幕|中文字幕|英文字幕|双字幕|中字|字幕|"
+               r"全集|完结|更新至?\d+集?|第\d+集)"),
+]
+_CJK_RE = re.compile(r"[一-鿿]")
+
+
+def _norm_name(s):
+    s = (s or "").lower()
+    s = re.sub(r"[\s\-_·・:：,，.。'’\"“”()（）\[\]【】!！?？&+]", "", s)
+    return s
+
+
+def parse_folder_name(folder):
+    """文件夹名 → (剧名, 中文名, 英文名, 可信)。剥年份/季号/画质
+    等后缀；剥完太短或残留怪 token 时可信=False（进待确认）。"""
+    raw = (folder or "").strip()
+    s = raw.replace(".", " ").replace("_", " ")
+    for rx in _WATCH_STRIP_RE:
+        s = rx.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -–—·")
+    cn = "".join(re.findall(r"[一-鿿][一-鿿0-9 ]*", s)).strip()
+    cn = re.sub(r"\s+", "", cn)
+    en = re.sub(r"[一-鿿]", " ", s)
+    en = re.sub(r"\s+", " ", en).strip(" -–—·")
+    # 英文残留若只剩数字/单字母碎片，视为没提取出英文名
+    if en and not re.search(r"[A-Za-z]{2,}", en):
+        en = ""
+    name = cn or en
+    confident = bool(name) and len(_norm_name(name)) >= 2
+    # 残留可疑 token（纯数字串、过长无空格串）→ 不可信
+    if confident and re.search(r"\d{4,}", s):
+        confident = False
+    if confident and cn and en and len(en) <= 2:
+        en = ""
+    return name, cn, en, confident
+
+
+def _name_in_library(name, cn, en, shows):
+    import difflib
+    cands = [_norm_name(x) for x in (name, cn, en) if x]
+    cands = [c for c in cands if len(c) >= 2]
+    if not cands:
+        return False
+    for s in shows:
+        for key in (s.get("title", ""), s.get("en", "")):
+            k = _norm_name(key)
+            if len(k) < 2:
+                continue
+            for c in cands:
+                if c == k:
+                    return True
+                # 包含匹配只对够长的名字：短英文名（Show 等）子串
+                # 命中别的剧名是误判
+                if min(len(c), len(k)) >= 5 and (c in k or k in c):
+                    return True
+                if difflib.SequenceMatcher(None, c, k).ratio() >= 0.86:
+                    return True
+    return False
+
+
+def scan_watch_dir(watch_dir, shows, ignored, cat="美剧"):
+    """扫一级子文件夹 → (新条目列表, 错误串)。纯函数可测；
+    共享断开/无权限返回错误串，不抛。"""
+    if not watch_dir:
+        return [], ""
+    try:
+        with os.scandir(watch_dir) as it:
+            entries = list(it)
+    except OSError as e:
+        return [], "公共盘连不上（%s），恢复后自动再扫" % (
+            e.strerror or e)
+    ignored_norm = {_norm_name(x) for x in ignored or []}
+    out = []
+    for ent in entries:
+        try:
+            if not ent.is_dir():
+                continue
+        except OSError:
+            continue
+        folder = ent.name
+        if folder.startswith(".") or folder.lower() in _WATCH_SKIP:
+            continue
+        if _norm_name(folder) in ignored_norm:
+            continue
+        name, cn, en, confident = parse_folder_name(folder)
+        if _name_in_library(name, cn, en, shows):
+            continue
+        if _norm_name(folder) in {_norm_name(x["folder"])
+                                  for x in out}:
+            continue
+        out.append({
+            "folder": folder, "name": name or folder,
+            "cn": cn, "en": en, "cat": cat,
+            "key": cat + "/" + folder,
+            "status": "pending" if confident else "confirm",
+            "found_at": int(time.time()), "pushed": False,
+        })
+    out.sort(key=lambda x: x["folder"].lower())
+    return out, ""
+
+
+def pending_payload(items, token):
+    """待搜清单 → HF fyp-library 的 pending.json commit 请求。
+    Ye 后台读 https://huggingface.co/Ryoki824/fyp-library/
+    resolve/main/pending.json，搜文案入库后清掉已处理项。"""
+    pend = [{"name": x["name"], "cn": x.get("cn", ""),
+             "en": x.get("en", ""), "folder": x["folder"],
+             "cat": x.get("cat", "美剧"),
+             "found_at": x.get("found_at", 0)}
+            for x in items if x.get("status") == "pending"]
+    body = json.dumps(
+        {"updated_at": int(time.time()), "source": "desktop-watch",
+         "pending": pend},
+        ensure_ascii=False, indent=2).encode("utf-8")
+    lines = [
+        {"key": "header",
+         "value": {"summary": "待搜新剧 %d 部" % len(pend)}},
+        {"key": "file",
+         "value": {"content": base64.b64encode(body).decode("ascii"),
+                   "path": "pending.json", "encoding": "base64"}},
+    ]
+    data = ("\n".join(json.dumps(x, ensure_ascii=False)
+                      for x in lines)).encode("utf-8")
+    url = "https://huggingface.co/api/models/%s/commit/main" % REPO_ID
+    headers = {"Authorization": "Bearer " + token,
+               "Content-Type": "application/x-ndjson"}
+    return url, data, headers
+
+
+class _ScanWorker(QThread):
+    done = Signal(object, str)
+
+    def __init__(self, watch_dirs, shows, ignored):
+        super().__init__()
+        # watch_dirs: [{"path":..., "cat":...}, ...]
+        self._dirs = list(watch_dirs or [])
+        self._shows = [dict(s) for s in shows]
+        self._ignored = list(ignored or [])
+
+    def run(self):
+        items, errs = [], []
+        for d in self._dirs:
+            got, err = scan_watch_dir(d.get("path", ""), self._shows,
+                                      self._ignored,
+                                      d.get("cat", "美剧"))
+            items.extend(got)
+            if err:
+                errs.append("%s：%s" % (d.get("cat", ""), err))
+        # 全部连不上才算错误；部分连不上带已扫到的结果一起报一行
+        self.done.emit(items, "；".join(errs))
 
 
 # ------------------------------------------------ network
@@ -647,6 +827,7 @@ class Backend(QObject):
     startupSettled = Signal()
     multiChanged = Signal()
     appUpdateChanged = Signal()
+    watchChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -691,6 +872,10 @@ class Backend(QObject):
         # NO_NET 时没有首拉，一开始就是收尾状态。
         self._startup_settled = bool(os.environ.get("CAPTIONQR_NO_NET"))
         self._status = ""
+        # 公共盘监视状态
+        self._watch_status = ""
+        self._watch_scanning = False
+        self._token_purpose = "publish"
         self._qr_version = 0
         self._qr_cache = {}
         self._probe_cache = {}
@@ -702,6 +887,16 @@ class Backend(QObject):
         self._sync_checked([self.current_id] if self.current_id else [])
         self._set_status("文案库第 %d 版 · 共 %d 部"
                          % (self._rev, len(self.shows)))
+        # 公共盘监视：启动后扫一次，之后每 30 分钟扫（无新剧静默，
+        # 共享断开只在设置页留一行状态，不刷屏）。
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(30 * 60 * 1000)
+        self._watch_timer.timeout.connect(
+            lambda: self._scan_watch(manual=False))
+        self._watch_timer.start()
+        if self.settings.get("watch_dirs"):
+            QTimer.singleShot(8000,
+                              lambda: self._scan_watch(manual=False))
         # 同步（Janes 2026-12-05 定）：启动时自动拉一次最新库；
         # 之后只有点「刷新」才再拉（原 10 分钟定时拉已砍）。
         # 2026-12-07 起首拉改由启动页驱动：FYPQml 显示启动页后调
@@ -1778,6 +1973,16 @@ class Backend(QObject):
         keep_id = self.current_id
         added, updated, deleted = merge_cloud(self.shows, cloud_shows,
                                               removed)
+        # 待搜清单里已入库的清掉（Ye 搜完发布后自动消失）
+        wi = self.settings.get("watch_items") or []
+        if wi:
+            kept = [x for x in wi if not _name_in_library(
+                x.get("name", ""), x.get("cn", ""), x.get("en", ""),
+                self.shows)]
+            if len(kept) != len(wi):
+                self.settings["watch_items"] = kept
+                self._persist_settings()
+                self.watchChanged.emit()
         self._rev = cloud_rev
         self.revChanged.emit()
         self._persist()
@@ -1795,10 +2000,203 @@ class Backend(QObject):
             % (cloud_rev, added, updated, deleted))
         self._settle_startup()
 
+    # ---------- 公共盘监视 ----------
+    watchDirs = Property(
+        "QVariantList",
+        lambda self: list(self.settings.get("watch_dirs") or []),
+        notify=watchChanged)
+    watchStatus = Property(str, lambda self: self._watch_status,
+                           notify=watchChanged)
+    watchItems = Property(
+        "QVariantList",
+        lambda self: list(self.settings.get("watch_items") or []),
+        notify=watchChanged)
+    watchPendingCount = Property(
+        int,
+        lambda self: sum(1 for x in
+                         (self.settings.get("watch_items") or [])
+                         if x.get("status") == "pending"),
+        notify=watchChanged)
+
+    @staticmethod
+    def _clean_watch_path(path):
+        p = (path or "").strip()
+        # FolderDialog 给 file:// URL：UNC 是 file://server/share，
+        # 还原成 \\server\share；本地盘 file:///D:/x → D:/x。
+        if p.startswith("file://"):
+            rest = urllib.parse.unquote(p[7:])
+            if rest.startswith("/") and len(rest) > 2 and rest[2] == ":":
+                p = rest[1:]
+            elif rest.startswith("/"):
+                p = rest
+            else:
+                p = "\\\\" + rest.replace("/", "\\")
+        return p
+
+    @Slot(str, str)
+    def addWatchDir(self, path, cat):
+        p = self._clean_watch_path(path)
+        if not p:
+            return
+        dirs = self.settings.get("watch_dirs") or []
+        if not any(d.get("path") == p for d in dirs):
+            dirs.append({"path": p,
+                         "cat": cat if cat in CATS else "美剧"})
+            self.settings["watch_dirs"] = dirs
+            self._persist_settings()
+            self.watchChanged.emit()
+        self._scan_watch(manual=True)
+
+    @Slot(int, str, str)
+    def updateWatchDir(self, idx, path, cat):
+        dirs = self.settings.get("watch_dirs") or []
+        if 0 <= idx < len(dirs):
+            dirs[idx] = {"path": self._clean_watch_path(path),
+                         "cat": cat if cat in CATS else "美剧"}
+            self.settings["watch_dirs"] = dirs
+            self._persist_settings()
+            self.watchChanged.emit()
+            self._scan_watch(manual=True)
+
+    @Slot(int)
+    def removeWatchDir(self, idx):
+        dirs = self.settings.get("watch_dirs") or []
+        if 0 <= idx < len(dirs):
+            del dirs[idx]
+            self.settings["watch_dirs"] = dirs
+            self._persist_settings()
+            self.watchChanged.emit()
+
+    @Slot()
+    def scanWatchNow(self):
+        self._scan_watch(manual=True)
+
+    def _scan_watch(self, manual):
+        dirs = [d for d in (self.settings.get("watch_dirs") or [])
+                if d.get("path")]
+        if not dirs or self._watch_scanning:
+            if manual and not dirs:
+                self._watch_status = "还没添加监视文件夹"
+                self.watchChanged.emit()
+            return
+        self._watch_scanning = True
+        if manual:
+            self._watch_status = "正在扫描公共盘…"
+            self.watchChanged.emit()
+        w = _ScanWorker(dirs, self.shows,
+                        self.settings.get("watch_ignored") or [])
+        w.done.connect(
+            lambda items, err, m=manual:
+            self._on_watch_scanned(items, err, m))
+        self._workers.add(w)
+        w.finished.connect(lambda w=w: (self._workers.discard(w),
+                                        w.deleteLater()))
+        w.start()
+
+    def _on_watch_scanned(self, items, err, manual):
+        self._watch_scanning = False
+        if err and not items:
+            # 共享全断开：只留一行状态，自动扫描不打扰主状态栏，
+            # 旧待搜清单保留不清空。
+            self._watch_status = err
+            self.watchChanged.emit()
+            return
+        old = self.settings.get("watch_items") or []
+        old_by = {(x.get("key") or x.get("folder", "")): x
+                  for x in old}
+        merged = []
+        new_pending = 0
+        for x in items:
+            prev = old_by.get(x.get("key") or x["folder"])
+            if prev:
+                x["found_at"] = prev.get("found_at", x["found_at"])
+                x["pushed"] = bool(prev.get("pushed"))
+                if prev.get("status") == "pending":
+                    x["status"] = "pending"
+            elif x["status"] == "pending":
+                new_pending += 1
+            merged.append(x)
+        self.settings["watch_items"] = merged
+        self._persist_settings()
+        n_pend = sum(1 for x in merged if x["status"] == "pending")
+        n_conf = len(merged) - n_pend
+        if merged:
+            self._watch_status = "待搜 %d 部%s" % (
+                n_pend, " · 待确认 %d 部" % n_conf if n_conf else "")
+        else:
+            self._watch_status = "公共盘没有新剧"
+        if err:
+            self._watch_status += "（" + err + "）"
+        self.watchChanged.emit()
+        if new_pending:
+            self._set_status("公共盘发现 %d 部新剧，已进待搜清单"
+                             % new_pending)
+            if self.settings.get("token") \
+                    and not os.environ.get("CAPTIONQR_NO_NET"):
+                self._do_push_pending(self.settings["token"])
+        elif manual and not merged:
+            self._set_status("公共盘没有新剧")
+
+    @Slot(str)
+    def confirmWatchItem(self, key):
+        for x in self.settings.get("watch_items") or []:
+            if (x.get("key") or x.get("folder")) == key:
+                x["status"] = "pending"
+        self._persist_settings()
+        self.watchChanged.emit()
+
+    @Slot(str)
+    def ignoreWatchItem(self, key):
+        items = self.settings.get("watch_items") or []
+        gone = [x for x in items
+                if (x.get("key") or x.get("folder")) == key]
+        self.settings["watch_items"] = [
+            x for x in items
+            if (x.get("key") or x.get("folder")) != key]
+        ignored = self.settings.get("watch_ignored") or []
+        for x in gone:
+            if x.get("folder") not in ignored:
+                ignored.append(x.get("folder"))
+        self.settings["watch_ignored"] = ignored
+        self._persist_settings()
+        self.watchChanged.emit()
+
+    @Slot()
+    def pushPending(self):
+        token = self.settings.get("token") or ""
+        if not token:
+            self._token_purpose = "pending"
+            self.tokenRequired.emit()
+            return
+        self._do_push_pending(token)
+
+    def _do_push_pending(self, token):
+        items = self.settings.get("watch_items") or []
+        if not any(x.get("status") == "pending" for x in items):
+            self._watch_status = "没有待搜新剧，不用推"
+            self.watchChanged.emit()
+            return
+        url, data, headers = pending_payload(items, token)
+        w = NetWorker(url, data=data, headers=headers)
+        w.done.connect(lambda _r: self._on_pending_pushed())
+        w.failed.connect(
+            lambda e: self._set_status("待搜清单推送失败：%s" % e))
+        self._spawn_net(w)
+        self._set_status("正在推送待搜清单…")
+
+    def _on_pending_pushed(self):
+        for x in self.settings.get("watch_items") or []:
+            if x.get("status") == "pending":
+                x["pushed"] = True
+        self._persist_settings()
+        self.watchChanged.emit()
+        self._set_status("待搜清单已推云端，搜到文案入库后手机自动更新")
+
     @Slot()
     def publish(self):
         token = self.settings.get("token") or ""
         if not token:
+            self._token_purpose = "publish"
             self.tokenRequired.emit()
             return
         self._do_publish(token)
@@ -1810,7 +2208,11 @@ class Backend(QObject):
             return
         self.settings["token"] = token
         self._persist_settings()
-        self._do_publish(token)
+        if getattr(self, "_token_purpose", "publish") == "pending":
+            self._token_purpose = "publish"
+            self._do_push_pending(token)
+        else:
+            self._do_publish(token)
 
     def _do_publish(self, token):
         if self._net_busy():

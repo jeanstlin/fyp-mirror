@@ -1809,6 +1809,126 @@ Window {
                             onClicked: backend.refreshLibrary()
                         }
                     }
+                    Rectangle { width: parent.width; height: 1; color: win.border }
+                    // 公共盘监视（Janes 2026-12-14）：三类路径预置，
+                    // 新剧自动进待搜清单推云端。
+                    Column {
+                        width: parent.width
+                        spacing: 8
+                        topPadding: 14
+                        Row {
+                            width: parent.width
+                            spacing: 8
+                            Column {
+                                width: parent.width - 220
+                                spacing: 3
+                                Text { text: "公共盘新剧监视"; font.pixelSize: 14; color: win.ink }
+                                Text {
+                                    width: parent.width
+                                    font.pixelSize: 12; color: win.sub
+                                    elide: Text.ElideRight
+                                    text: backend.watchStatus.length
+                                          ? backend.watchStatus
+                                          : "启动和每 30 分钟扫描，新剧自动待搜"
+                                }
+                            }
+                            SaButton {
+                                text: "立即扫描"
+                                onClicked: backend.scanWatchNow()
+                            }
+                            SaButton {
+                                text: "推送待搜 " + backend.watchPendingCount
+                                primary: true
+                                enabledBtn: backend.watchPendingCount > 0
+                                onClicked: backend.pushPending()
+                            }
+                        }
+                        Repeater {
+                            model: backend.watchDirs
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                Text {
+                                    width: 36
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.cat
+                                    font.pixelSize: 12; color: win.brand
+                                }
+                                Text {
+                                    width: parent.width - 36 - 150
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.path
+                                    font.pixelSize: 12; color: win.sub
+                                    elide: Text.ElideMiddle
+                                }
+                                SaButton {
+                                    text: "改"
+                                    onClicked: {
+                                        watchDialog.editIndex = index
+                                        watchDialog.cat = modelData.cat
+                                        watchDialog.open()
+                                    }
+                                }
+                                SaButton {
+                                    text: "删"
+                                    onClicked: backend.removeWatchDir(index)
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 8
+                            SaButton {
+                                id: watchCatBtn
+                                property int catIdx: 0
+                                text: "分类：" + ["美剧", "动漫", "综艺"][catIdx]
+                                onClicked: catIdx = (catIdx + 1) % 3
+                            }
+                            SaButton {
+                                text: "添加监视文件夹"
+                                onClicked: {
+                                    watchDialog.editIndex = -1
+                                    watchDialog.cat =
+                                        ["美剧", "动漫", "综艺"][watchCatBtn.catIdx]
+                                    watchDialog.open()
+                                }
+                            }
+                        }
+                        Repeater {
+                            model: backend.watchItems.slice(0, 8)
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                Text {
+                                    width: 64
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.pixelSize: 12
+                                    color: modelData.status === "pending"
+                                           ? win.brand : "#B7791F"
+                                    text: modelData.cat + " · "
+                                          + (modelData.status === "pending"
+                                             ? "待搜" : "待确认")
+                                }
+                                Text {
+                                    width: parent.width - 64 - 150
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.pixelSize: 12; color: win.ink
+                                    elide: Text.ElideRight
+                                    text: modelData.name
+                                          + (modelData.folder !== modelData.name
+                                             ? "（" + modelData.folder + "）" : "")
+                                }
+                                SaButton {
+                                    text: "确认"
+                                    visible: modelData.status !== "pending"
+                                    onClicked: backend.confirmWatchItem(modelData.key)
+                                }
+                                SaButton {
+                                    text: "忽略"
+                                    onClicked: backend.ignoreWatchItem(modelData.key)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2340,6 +2460,19 @@ Window {
                     }
                 }
             }
+        }
+    }
+
+    FolderDialog {
+        id: watchDialog
+        property int editIndex: -1
+        property string cat: "美剧"
+        title: "选择公共盘监视文件夹"
+        onAccepted: {
+            if (editIndex >= 0)
+                backend.updateWatchDir(editIndex, selectedFolder.toString(), cat)
+            else
+                backend.addWatchDir(selectedFolder.toString(), cat)
         }
     }
 
